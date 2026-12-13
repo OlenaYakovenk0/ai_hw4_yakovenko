@@ -1,0 +1,17 @@
+model,strategy,"val acc, %"
+MamayLM-4bit-LoRA,cot,92.7
+MamayLM-Gemma-3-4B-IT-v1.0,cot_sc,89.0
+gemma-3-4b-it,cot_sc,88.7
+gemma-3-4b-it,fewshot_cot,87.2
+gemma-3-4b-it,plan_solve,86.1
+MamayLM-Gemma-3-4B-IT-v1.0,cot,83.5
+MamayLM-4bit-base,cot,81.2
+gemma-3-4b-it,cot,80.4
+MamayLM-Gemma-3-4B-IT-v1.0,plan_solve,79.8
+MamayLM-Gemma-3-4B-IT-v1.0,fewshot_cot,77.5
+MamayLM-Gemma-3-4B-IT-v1.0,tool_code_sc,77.5
+MamayLM-Gemma-3-4B-IT-v1.0,tool_code,74.1
+MamayLM-Gemma-3-4B-IT-v1.0,zero_shot,68.8
+gemma-3-4b-it,tool_code_sc,68.8
+gemma-3-4b-it,zero_shot,68.8
+gemma-3-4b-it,tool_code,59.9
