@@ -1,96 +1,112 @@
 ---
-title: Homework 4 -- Ukrainian Grade-5 Math with Small Open LLMs
+title: Homework 4 — Ukrainian Grade-5 Math with Small Open LLMs
 author: Olena Yakovenko
 course: Artificial Intelligence · UCU
 date: 2026-12-13
 ---
 
-## Task and data
+## 1. Задача та дані
 
-The model must answer Ukrainian grade-5 math word problems with one number in the canonical format (`1220`, `17.7`, `9/10`); the metric is exact-match accuracy. `train.csv` has 1,526 problems (29 skills, 15–60 per skill) with the answer, intermediate `steps`, `hints` and `typical_errors`; `test.csv` has 3,561 problems with only `skill`, `skill_title` and `statement`. Answers are integers (89.5%), decimals (8.9%) or fractions (1.6%). Only Gemma-3-4B-it and MamayLM-Gemma-3-4B-IT-v1.0 may produce answers.
+**Мета:** покращити розв’язування українських математичних задач за 5 клас моделями Gemma-3-4B-it та MamayLM-Gemma-3-4B-IT-v1.0 (Gemma, додатково навчена на українській). Метрика — exact-match accuracy: частка правильних числових відповідей у канонічному форматі.
 
-**Validation.** All comparisons use one fixed split: 25% of `train.csv`, stratified by skill, seed 42 — **382 problems** (`results/val_ids.csv`). Few-shot examples and fine-tuning data come only from the other 1,144 problems. With n = 382 the 95% interval is about ±3 pp, so smaller differences are not significant.
+**Дані:** 1526 train, 3561 test, 29 skills. Стратифікований split (25% кожного skill, seed 42): 382 validation, 1144 training pool. Усі методи порівнюються на однаковому validation; few-shot та навчання використовують лише pool.
 
-**Pipeline** (`src/common.py`, `src/generate.py`). Prompts are in Ukrainian and end with `Відповідь: <число>`. The parser takes the first number after the last «Відповідь», handles `\frac{a}{b}`, thousand separators and decimal commas, and normalizes to the canonical form. Generation: `transformers`, greedy, fp32 weights split over Kaggle's 2×T4 (T4 has no bf16 and Gemma 3 overflows in fp16), batches capped by tokens, a 4-problem smoke test before each run, results cached per strategy.
-
-## Prompting
-
-Both models were run with 7 strategies on the same split (Table A1, Figure 1). The best greedy result is Gemma few-shot CoT, **87.2%**; the best overall is MamayLM CoT + self-consistency, **89.0%**.
-
-- **Reasoning matters most:** CoT adds 12–15 pp over answer-only; voting over 5 samples adds another 5–8 pp.
-- **Few-shot helps Gemma (+6.8) but hurts MamayLM (−6.0).** Our examples are short (hint + intermediate values + answer); MamayLM copies that brevity (answers shrink from 337 to 125 characters) and skips the written computation.
-- **Tool use failed** — an unsuccessful experiment. The prompt told the model to use `fractions.Fraction`; Gemma then used it in every program, built it from float literals in 43 programs (40 of them wrong) and called non-existent methods such as `Fraction.quo` in 20, so 15.2% of its programs crashed or printed nothing (Figure 6).
-- **Per skill** (Figure 4): weakest are rounding (N-ROUND 33–67%; the model rounds to the wrong digit, 99432 → 99400), multi-digit subtraction (N-SUB-MULTI 40–73%; 520 − 133 → «1»), and fractions (F-REDUCE, F-MIXED, where it answers a neighbouring question: the reduced fraction instead of the factor, the whole mixed number instead of its fractional part).
-- **Error types** (Figure 6): most errors are plain wrong values; only 1–3% match a listed `typical_errors` value and 0.3% are format errors, so the parser is not the bottleneck.
-
-## Fine-tuning
-
-**Data (distillation from Qwen3-4B).** Qwen3-4B (thinking off, 4-bit) solved the 1,144 non-validation train problems step by step in Ukrainian. A solution was kept only if its final answer equalled the reference: 1,068 passed; for the 76 failures a second prompt gave the teacher the correct answer, and 55 more passed the same check. Total **1,123 verified solutions** (`results/finetune/teacher_sft.jsonl`); the final line is rewritten in canonical format.
-
-**Training.** QLoRA SFT of MamayLM-4B on an RTX 4060 Laptop GPU (8 GB): 4-bit NF4 base, bf16 compute; LoRA r = 16, α = 32, dropout 0.05 on q/k/v/o/gate/up/down of the language model only (29.8 M trainable parameters, 0.69%); 2 epochs, AdamW lr 2e-4, cosine schedule, batch 1 × 8 accumulation, loss on solution tokens only, same `cot` prompt as in evaluation. 280 steps in 33 min; loss 0.58 → 0.09 (Figure 7).
-
-**Result** (same split, same prompt, greedy):
-
-| Model | Val acc |
+| Поля | Використання |
 |---|---|
-| MamayLM base, 4-bit (control) | 81.2% |
-| MamayLM base, fp32 | 83.5% |
-| best prompting: MamayLM CoT + self-consistency (5 samples) | 89.0% |
-| **MamayLM + LoRA, 4-bit, one sample** | **92.7%** (95% CI 89.6–94.9) |
+| `id`, `skill` | Ідентифікація, вибір прикладів, split та аналіз по темах |
+| `skill_title`, `statement` | Тема й умова в промпті |
+| `answer` | Еталон оцінювання, відповіді прикладів і перевірка розв’язків учителя |
+| `hints`, `steps` | Пояснення та проміжні числа у few-shot прикладах із pool |
+| `typical_errors` | Класифікація помилок, не інпут моделі |
 
-Fine-tuning adds **+11.5 pp** over the same 4-bit model and beats the best prompting result with one sample instead of five. The largest gains are exactly the documented weak spots (Figure 5): N-SUB-MULTI +60, F-MIXED +38, F-REDUCE +36, D-SUB +33, N-GCD +31 pp; small losses on G-PERIM (−25, one of 4 problems: a looping output), MOTION and N-DIVTEST (−13). Rounding did not improve. Model: [YakovenkoOlena/mamaylm-4b-uk-math5-qwen-distill-lora](https://huggingface.co/YakovenkoOlena/mamaylm-4b-uk-math5-qwen-distill-lora) (adapter, model card, training data).
+**Пайплайн:** CSV → промпт → chat template → токенізація → генерація → витяг числа після останнього «Відповідь» (інакше останнього числа в тексті) → нормалізація (`3,50 → 3.5`, `2/4 → 1/2`) → accuracy або submission. Код: `src/common.py`, `src/generate.py`.
 
-## Majority vote and final submissions
+## 2. Prompting — без зміни ваг
 
-The runs make different mistakes: of 382 validation problems all four runs are wrong on only 3 (Figure 8). A per-problem majority vote over answers produced by the allowed models (ties → the fine-tuned model; `src/vote.py`) gives:
+| Стратегія | Що робимо | Gemma, % | MamayLM, % |
+|---|---|---:|---:|
+| Zero-shot | Лише число | 68.8 | 68.8 |
+| CoT (Chain of Thought) | Розв’язання крок за кроком | 80.4 | 83.5 |
+| Few-shot CoT | 3 приклади того самого skill із pool, потім нова задача | **87.2** | 77.5 |
+| Plan-then-solve | План, обчислення, перевірка | 86.1 | 79.8 |
+| Tool use | Модель пише Python, виконуємо код, читаємо stdout | 59.9 | 74.1 |
+| Tool + SC | 5 варіантів коду, голосування | 68.8 | 77.5 |
+| CoT + SC | 5 розв’язків, голосування | 88.7 | **89.0** |
 
-| Submission | Runs | Val acc | Public LB |
-|---|---|---|---|
-| `gemma_fewshot_cot.csv` | Gemma few-shot CoT | 87.2% | 0.868 |
-| `mamaylm_lora_cot.csv` | MamayLM + LoRA | 92.7% | 0.930 |
-| `vote3.csv` | LoRA + Gemma few-shot + MamayLM tool use | 95.5% | 0.960 |
-| **`vote4.csv`** | **+ MamayLM CoT** | **97.1%** | **0.970** |
+**Self-consistency (SC):** 5 генерацій із temperature 0.7, top-p 0.95; беремо найчастішу валідну відповідь. Інші стратегії — одна greedy-генерація.
 
-**Selected final submissions: `submissions/vote4.csv` and `submissions/mamaylm_lora_cot.csv`** (the single fine-tuned model, in case cross-model voting is not accepted). Validation matched the public leaderboard within 0.5 pp (Figure 3). Caveat: the vote members were chosen on the same validation split, so its 97.1% is slightly optimistic.
+**Висновки (рис. 1, 4, 6):** CoT додає 11.6–14.7 п.п. відносно zero-shot. Few-shot допомагає Gemma, але шкодить MamayLM (−6 п.п. проти CoT); відповіді стають коротшими (337 → 125 символів), імовірно через копіювання стислих прикладів. Tool use невдалий через помилки з `Fraction` (15.2% code errors у Gemma). Слабкі теми — округлення, багатоцифрове віднімання, дроби. Форматні помилки становлять лише 0.3% у текстових стратегіях.
 
-## Unsuccessful attempts
+## 3. Fine-tuning — distillation + QLoRA SFT
 
-- **vLLM** would not start Gemma 3 on T4: its default attention kernel needs 80 KB of shared memory (T4 has 64 KB) and the FlexAttention backend ran out of memory. We switched to `transformers` (about 10 h for the whole prompting grid).
-- **First overnight run:** out-of-memory on CoT (48 prompts × 768 tokens in fp32) → batches capped by a token budget that halves on OOM. Second run: killed at Kaggle's 12 h limit because the deadline was checked only between strategies → now also checked inside generation.
-- **Tool use** prompt (above) and **few-shot for MamayLM** lowered accuracy.
+**Distillation:** Qwen3-4B — учитель, який генерує навчальні розв’язки; на тесті працюють тільки дозволені моделі. Qwen (4-bit, thinking off) розв’язав 1144 задачі pool: 1068 пройшли перевірку фінального числа. Для 76 невдалих задач учитель отримав відому train-відповідь; ще 55 пройшли фільтрацію. Разом **1123 розв’язки**. Перевірка фінальної відповіді не гарантує правильності всіх проміжних кроків.
 
-## Reproduce
+**SFT (Supervised Fine-Tuning):** MamayLM навчається відтворювати розв’язання учителя; loss лише на токенах відповіді. **QLoRA:** заморожена база у 4-bit NF4, обчислення bf16; тренуємо адаптери r=16, α=32, dropout=0.05 у q/k/v/o/gate/up/down мовної частини (29.8 млн, 0.69% параметрів). RTX 4060 8 GB; 2 епохи, AdamW, lr=2e-4, cosine schedule, 5% warm-up, batch 1 × 8 accumulation, max length 1024. 280 кроків, 33 хв; training loss 0.58 → 0.09.
 
-`notebooks/01_prompting_eval.ipynb` and `03_test_predictions.ipynb` on Kaggle (GPU T4 ×2, Internet, secret `HF_TOKEN`); `notebooks/02_finetune_lora.ipynb` locally (`pip install -r requirements.txt`, competition CSVs in `data/`). Then `python src/vote.py submissions/vote4.csv submissions/mamaylm_lora_cot.csv submissions/gemma_fewshot_cot.csv submissions/mamaylm_cot.csv submissions/mamaylm_tool_code.csv`. Predictions and logs of every run are in `results/`.
+| Конфігурація | Val accuracy |
+|---|---:|
+| MamayLM 4-bit CoT — контроль | 81.2% |
+| MamayLM fp32 CoT | 83.5% |
+| MamayLM CoT + SC (5 генерацій) | 89.0% |
+| **MamayLM 4-bit + LoRA CoT (1 генерація)** | **92.7%** |
 
-## Appendix
+**Ефект:** +11.5 п.п. проти 4-bit контролю; +3.7 п.п. проти найкращого prompting. Проти fp32 CoT: багатоцифрове віднімання +60 п.п., мішані числа +38, скорочення дробів +36, НСД +31; округлення залишається на 47% (рис. 5).
 
-**Table A1.** Validation accuracy, %, 382 problems.
+[Hugging Face: LoRA adapter, model card та навчальні дані](https://huggingface.co/YakovenkoOlena/mamaylm-4b-uk-math5-qwen-distill-lora).
 
-| Strategy | Gemma-3-4B | MamayLM-4B |
-|---|---|---|
-| zero-shot (answer only) | 68.8 | 68.8 |
-| chain of thought (CoT) | 80.4 | 83.5 |
-| few-shot CoT (3 same-skill examples from train) | **87.2** | 77.5 |
-| plan-then-solve | 86.1 | 79.8 |
-| tool use: model writes Python, we execute it | 59.9 | 74.1 |
-| tool use + self-consistency (5 samples, T = 0.7) | 68.8 | 77.5 |
-| CoT + self-consistency (5 samples, T = 0.7) | 88.7 | **89.0** |
+## 4. Ensemble — фінальні результати
 
+Голосуємо за вже згенеровані числа для кожного id. При нічиїй перемагає перший файл серед лідерів (LoRA має пріоритет). Різні прогони помиляються на різних задачах: усі чотири неправильні лише на 3 із 382 задач.
 
+| Submission | Склад | Val | Public LB |
+|---|---|---:|---:|
+| `gemma_fewshot_cot.csv` | Gemma few-shot | 87.2% | 0.868 |
+| **`mamaylm_lora_cot.csv`** | LoRA | **92.7%** | **0.930** |
+| `vote3.csv` | LoRA + Gemma few-shot + MamayLM tool | 95.5% | 0.960 |
+| **`vote4.csv`** | vote3 + MamayLM CoT | **97.1%** | **0.970** |
 
-![Figure 1. Validation accuracy of all prompting strategies for both models.](images/fig1_prompting_strategies.png)
+**Обрані сабміти:** `submissions/vote4.csv` та `submissions/mamaylm_lora_cot.csv` (одна модель, якщо ансамбль не зарахують). Склад ансамблю обрано на тому самому val, тому оцінка може бути оптимістичною. Код відкидає всі `0` як відсутню відповідь, включно з потенційно правильними нулями. Private LB не наведено.
 
-![Figure 2. From prompting to fine-tuning to voting, with 95% intervals.](images/fig2_main_results.png)
+## 5. Невдалі спроби та відтворення
 
-![Figure 3. Validation accuracy vs public leaderboard for the four submissions.](images/fig3_val_vs_public.png)
+vLLM не запустився на T4 (ліміт shared memory, FlexAttention OOM). Перейшли на transformers, fp32 на 2×T4 (немає bf16, fp16 давав некоректні результати). OOM виправили динамічним бюджетом токенів; дедлайн перевіряється всередині генерації, завершені стратегії кешуються. Prompting grid — близько 10 год. Few-shot для MamayLM і tool use для Gemma погіршили accuracy.
 
-![Figure 4. Accuracy per skill for the main configurations.](images/fig4_accuracy_per_skill.png)
+**Запуск:** `notebooks/01_prompting_eval.ipynb`, `03_test_predictions.ipynb` на Kaggle (T4×2, Internet, HF_TOKEN); `notebooks/02_finetune_lora.ipynb` локально (`pip install -r requirements.txt`, CSV у `data/`). Результати — `results/`. Голосування:
 
-![Figure 5. Per-skill change from fine-tuning (same prompt, MamayLM).](images/fig5_finetune_gain_per_skill.png)
+```bash
+python src/vote.py submissions/vote4.csv submissions/mamaylm_lora_cot.csv submissions/gemma_fewshot_cot.csv submissions/mamaylm_cot.csv submissions/mamaylm_tool_code.csv
+```
 
-![Figure 6. Error types on the validation split.](images/fig6_error_types.png)
+## Appendix — графіки та пояснення
 
-![Figure 7. Training loss of the QLoRA SFT run.](images/fig7_training_loss.png)
+![Figure 1. Prompting accuracy.](images/fig1_prompting_strategies.png)
 
-![Figure 8. How many of the four voting runs are right on each validation problem.](images/fig8_vote_agreement.png)
+**Рис. 1.** Сім стратегій на обох моделях. CoT + SC — найкращий prompting; Gemma few-shot — найкраща одинична greedy-генерація без навчання.
+
+![Figure 2. Main results.](images/fig2_main_results.png)
+
+**Рис. 2.** Приріст від prompting до LoRA та ансамблю. Вуса — 95% Wilson CI. Qwen 97.5% — референс на окремій вибірці 203 задач, не пряме порівняння.
+
+![Figure 3. Validation vs public leaderboard.](images/fig3_val_vs_public.png)
+
+**Рис. 3.** Розбіжність val і public LB до приблизно 0.5 п.п. Це підтримує якість split, але не доводить відсутності перенавчання.
+
+![Figure 4. Accuracy per skill.](images/fig4_accuracy_per_skill.png)
+
+**Рис. 4.** Рядки — типи задач; n — кількість задач у val. N-ROUND: неправильний розряд; N-SUB-MULTI: помилки позичання; F-REDUCE/F-MIXED: відповідь на сусіднє питання. У малих групах одна задача може змінити accuracy на 25 п.п.
+
+![Figure 5. Fine-tuning gain.](images/fig5_finetune_gain_per_skill.png)
+
+**Рис. 5.** LoRA мінус базова MamayLM CoT (fp32), у п.п. Найбільший приріст на відніманні та дробах; G-PERIM −25 п.п. відповідає одній задачі з чотирьох.
+
+![Figure 6. Error types.](images/fig6_error_types.png)
+
+**Рис. 6.** Неправильне число домінує над форматними помилками. Typical error — збіг із відомим неправильним числом, а не доказ конкретної причини помилки.
+
+![Figure 7. Training loss.](images/fig7_training_loss.png)
+
+**Рис. 7.** Loss прогнозування наступного токена зменшується. Це training loss; узагальнення оцінюємо окремо за val.
+
+![Figure 8. Agreement of ensemble members.](images/fig8_vote_agreement.png)
+
+**Рис. 8.** Кількість правильних прогнозів серед чотирьох прогонів для кожної задачі. Усі чотири правильні на 214 задачах, усі чотири неправильні лише на 3. Різноманітність помилок пояснює користь голосування.
